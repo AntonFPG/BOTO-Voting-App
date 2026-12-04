@@ -4,10 +4,22 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BOTO — Admin Control Center</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    .fade-in { animation: fadeIn 0.2s ease-out; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    @media print { aside, header, .no-print { display: none !important; } body { background: #fff !important; } }
+  </style>
 </head>
-<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col font-sans">
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
   <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4"></div>
+  <div id="modal-root"></div>
   <div id="app-root" class="flex-1 flex flex-col"></div>
 
   <script>
@@ -17,11 +29,38 @@
       const c = document.getElementById('toast-container');
       const cls = { info: 'bg-slate-900', success: 'bg-emerald-600', error: 'bg-rose-600', warning: 'bg-amber-600' }[type] || 'bg-slate-900';
       const el = document.createElement('div');
-      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white ${cls}`;
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white fade-in ${cls}`;
       el.textContent = msg; c.appendChild(el); setTimeout(() => el.remove(), 4000);
     }
+    function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast('Copied: ' + text, 'success')).catch(() => {});
+      }
+    }
+    function fmtDate(s) {
+      if (!s) return '—';
+      try { return new Date(s).toLocaleString(); } catch { return s; }
+    }
+    function toDtLocal(s) {
+      try {
+        const d = new Date(s), p = n => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+      } catch { return ''; }
+    }
 
-    let ui = { token: sessionStorage.getItem(TOKEN_STORAGE) || '', nav: 'overview', sessions: [], selectedId: '', tokens: [], results: null, auditLogs: [] };
+    let ui = {
+      token: sessionStorage.getItem(TOKEN_STORAGE) || '',
+      nav: 'overview',
+      sessions: [],
+      selectedId: '',
+      tokens: [],
+      results: null,
+      auditLogs: [],
+      selectedResultKey: null,
+      resultsPosFilter: 'all',
+      settingsDraft: null,
+      chart: null,
+    };
 
     async function api(path, opts = {}) {
       const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
@@ -42,6 +81,7 @@
       if (!ui.selectedId || !ui.sessions.some(s => s.id === ui.selectedId)) {
         ui.selectedId = ui.sessions[0]?.id || '';
       }
+      ui.settingsDraft = null;
       if (ui.selectedId) {
         const [tData, rData, aData] = await Promise.all([
           api(`/api/admin/tokens/${ui.selectedId}`),
@@ -51,22 +91,166 @@
         ui.tokens = tData.tokens || [];
         ui.results = rData.results || null;
         ui.auditLogs = aData.audit_logs || [];
+      } else {
+        ui.tokens = []; ui.results = null; ui.auditLogs = [];
       }
       render();
     }
 
+    function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
+
+    // --- Create Election Modal (Dynamic Slots, Zero Comma Parsing) ---
+    let createDraft = null;
+    function openCreateModal() {
+      createDraft = {
+        tenantCode: '',
+        locality: 'Kabasalan, Zamboanga Sibugay',
+        title: '',
+        organization: '',
+        hours: 24,
+        teams: ['Independent'],
+        positions: [{ title: 'President', candidates: [{ name: '', team: 'Independent' }] }],
+      };
+      renderCreateModal();
+    }
+    function syncCreateDraft() {
+      if (!createDraft) return;
+      const g = id => document.getElementById(id);
+      if (g('mc-tenant')) createDraft.tenantCode = g('mc-tenant').value;
+      if (g('mc-locality')) createDraft.locality = g('mc-locality').value;
+      if (g('mc-title')) createDraft.title = g('mc-title').value;
+      if (g('mc-org')) createDraft.organization = g('mc-org').value;
+      if (g('mc-hours')) createDraft.hours = g('mc-hours').value;
+      document.querySelectorAll('.d-team').forEach(i => { createDraft.teams[+i.dataset.ti] = i.value; });
+      document.querySelectorAll('.d-pos').forEach(i => { createDraft.positions[+i.dataset.pi].title = i.value; });
+      document.querySelectorAll('.d-cname').forEach(i => { createDraft.positions[+i.dataset.pi].candidates[+i.dataset.ci].name = i.value; });
+      document.querySelectorAll('.d-cteam').forEach(s => { createDraft.positions[+s.dataset.pi].candidates[+s.dataset.ci].team = s.value; });
+    }
+    function renderCreateModal() {
+      const root = document.getElementById('modal-root');
+      const validTeams = createDraft.teams.map(t => t.trim()).filter(Boolean);
+      const teamOpts = validTeams.length ? validTeams : ['Independent'];
+      root.innerHTML = `
+        <div class="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form id="create-form" class="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-xl fade-in space-y-5 max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 class="text-lg font-bold text-slate-900">Create New Election Session</h3>
+              <button type="button" id="mc-close" class="p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4 text-rose-600"></i></button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div><label class="block text-xs font-semibold uppercase text-slate-500 mb-1">Tenant Code</label><input id="mc-tenant" required value="${esc(createDraft.tenantCode)}" placeholder="KSTHS" class="w-full px-3 py-2 rounded-lg border text-sm uppercase" /></div>
+              <div><label class="block text-xs font-semibold uppercase text-slate-500 mb-1">Locality</label><input id="mc-locality" required value="${esc(createDraft.locality)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+              <div><label class="block text-xs font-semibold uppercase text-slate-500 mb-1">Election Title</label><input id="mc-title" required value="${esc(createDraft.title)}" placeholder="2026 SSG General Election" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+              <div><label class="block text-xs font-semibold uppercase text-slate-500 mb-1">Organization</label><input id="mc-org" required value="${esc(createDraft.organization)}" placeholder="Kabasalan Science and Technology High School" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+              <div><label class="block text-xs font-semibold uppercase text-slate-500 mb-1">Duration (Hours)</label><input id="mc-hours" type="number" min="1" max="720" value="${esc(createDraft.hours)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+            </div>
+            <div class="border-t pt-4 space-y-2">
+              <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-600">Teams / Slates</span><button type="button" id="mc-add-team" class="px-3 py-1 rounded-lg bg-slate-900 text-white text-xs font-semibold">+ Add Team</button></div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                ${createDraft.teams.map((t, ti) => `
+                  <div class="flex gap-1.5 items-center">
+                    <input data-ti="${ti}" value="${esc(t)}" placeholder="Team name" class="d-team flex-1 px-3 py-1.5 rounded-lg border text-sm" />
+                    <button type="button" data-ti="${ti}" class="mc-rm-team p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 disabled:opacity-30" ${createDraft.teams.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-3.5 h-3.5 text-rose-600"></i></button>
+                  </div>`).join('')}
+              </div>
+            </div>
+            <div class="border-t pt-4 space-y-3">
+              <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-600">Positions &amp; Candidates</span><button type="button" id="mc-add-pos" class="px-3 py-1 rounded-lg bg-blue-600 text-white text-xs font-semibold">+ Add Position</button></div>
+              ${createDraft.positions.map((pos, pi) => `
+                <div class="rounded-xl border bg-slate-50 p-3.5 space-y-2">
+                  <div class="flex gap-2 items-center">
+                    <input data-pi="${pi}" value="${esc(pos.title)}" placeholder="Position title" class="d-pos flex-1 px-3 py-1.5 rounded-lg border bg-white text-sm font-semibold" />
+                    <button type="button" data-pi="${pi}" class="mc-rm-pos p-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-30" ${createDraft.positions.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-4 h-4 text-rose-600"></i></button>
+                  </div>
+                  <div class="pl-3 border-l-2 border-blue-200 space-y-2">
+                    ${pos.candidates.map((c, ci) => `
+                      <div class="flex flex-col sm:flex-row gap-2">
+                        <input data-pi="${pi}" data-ci="${ci}" value="${esc(c.name)}" placeholder="Candidate name" class="d-cname flex-1 px-2.5 py-1.5 rounded-lg border bg-white text-sm" />
+                        <select data-pi="${pi}" data-ci="${ci}" class="d-cteam px-2.5 py-1.5 rounded-lg border bg-white text-sm">
+                          ${teamOpts.map(tm => `<option value="${esc(tm)}" ${c.team === tm ? 'selected' : ''}>${esc(tm)}</option>`).join('')}
+                        </select>
+                        <button type="button" data-pi="${pi}" data-ci="${ci}" class="mc-rm-cand p-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-30" ${pos.candidates.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-3.5 h-3.5 text-rose-600"></i></button>
+                      </div>`).join('')}
+                    <button type="button" data-pi="${pi}" class="mc-add-cand text-xs font-semibold text-blue-700">+ Add Candidate</button>
+                  </div>
+                </div>`).join('')}
+            </div>
+            <div class="flex justify-end gap-2 pt-2 border-t">
+              <button type="button" id="mc-cancel" class="px-4 py-2 rounded-lg border text-sm">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold">Create Election</button>
+            </div>
+          </form>
+        </div>`;
+      if (window.lucide) lucide.createIcons();
+      document.getElementById('mc-close').onclick = closeModal;
+      document.getElementById('mc-cancel').onclick = closeModal;
+      document.getElementById('mc-add-team').onclick = () => { syncCreateDraft(); createDraft.teams.push(''); renderCreateModal(); };
+      document.querySelectorAll('.mc-rm-team').forEach(b => b.onclick = () => { syncCreateDraft(); if (createDraft.teams.length > 1) { createDraft.teams.splice(+b.dataset.ti, 1); renderCreateModal(); } });
+      document.getElementById('mc-add-pos').onclick = () => { syncCreateDraft(); const d = createDraft.teams.find(t => t.trim()) || 'Independent'; createDraft.positions.push({ title: '', candidates: [{ name: '', team: d.trim() }] }); renderCreateModal(); };
+      document.querySelectorAll('.mc-rm-pos').forEach(b => b.onclick = () => { syncCreateDraft(); if (createDraft.positions.length > 1) { createDraft.positions.splice(+b.dataset.pi, 1); renderCreateModal(); } });
+      document.querySelectorAll('.mc-add-cand').forEach(b => b.onclick = () => { syncCreateDraft(); const d = createDraft.teams.find(t => t.trim()) || 'Independent'; createDraft.positions[+b.dataset.pi].candidates.push({ name: '', team: d.trim() }); renderCreateModal(); });
+      document.querySelectorAll('.mc-rm-cand').forEach(b => b.onclick = () => { syncCreateDraft(); const cands = createDraft.positions[+b.dataset.pi].candidates; if (cands.length > 1) { cands.splice(+b.dataset.ci, 1); renderCreateModal(); } });
+
+      document.getElementById('create-form').onsubmit = async (e) => {
+        e.preventDefault();
+        syncCreateDraft();
+        const cleanTeams = createDraft.teams.map(t => t.trim());
+        if (cleanTeams.some(t => !t)) { showToast('Team slots cannot be blank.', 'warning'); return; }
+        if (new Set(cleanTeams.map(t => t.toLowerCase())).size !== cleanTeams.length) { showToast('Duplicate team names are not allowed.', 'warning'); return; }
+        const cleanPos = createDraft.positions.map(p => p.title.trim());
+        if (cleanPos.some(t => !t)) { showToast('Position slots cannot be blank.', 'warning'); return; }
+        if (new Set(cleanPos.map(t => t.toLowerCase())).size !== cleanPos.length) { showToast('Duplicate position titles are not allowed.', 'warning'); return; }
+        for (const p of createDraft.positions) {
+          const names = p.candidates.map(c => c.name.trim());
+          if (names.some(n => !n)) { showToast(`Candidate names under "${p.title.trim()}" cannot be blank.`, 'warning'); return; }
+          if (new Set(names.map(n => n.toLowerCase())).size !== names.length) { showToast(`Duplicate candidates under "${p.title.trim()}".`, 'warning'); return; }
+        }
+        const now = new Date();
+        const end = new Date(now.getTime() + (Math.max(1, +createDraft.hours || 24) * 3600000));
+        try {
+          const res = await api('/api/admin/sessions', {
+            method: 'POST',
+            body: JSON.stringify({
+              tenant_code: createDraft.tenantCode.trim().toUpperCase(),
+              title: createDraft.title.trim(),
+              organization: createDraft.organization.trim(),
+              locality: createDraft.locality.trim(),
+              start_time: now.toISOString(),
+              end_time: end.toISOString(),
+              positions: createDraft.positions.map(p => ({
+                title: p.title.trim(),
+                candidates: p.candidates.map(c => ({ name: c.name.trim(), party_or_slate: c.team || 'Independent' })),
+              })),
+            }),
+          });
+          ui.selectedId = res.session_id;
+          ui.nav = 'ballot';
+          closeModal();
+          showToast('Election session created!', 'success');
+          await loadDashboardData();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+
     function render() {
+      if (ui.chart) { try { ui.chart.destroy(); } catch {} ui.chart = null; }
       const root = document.getElementById('app-root');
       if (!ui.token) {
         root.innerHTML = `
-          <div class="flex-1 flex items-center justify-center p-4">
-            <div class="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-8">
-              <h1 class="text-xl font-extrabold text-slate-900">BOTO Admin Control Center</h1>
-              <p class="text-sm text-slate-600 mt-1">Sign in with the server-configured Administrator Access Key.</p>
-              <form id="key-form" class="mt-5 space-y-4">
-                <input id="admin-key" type="password" required autocomplete="off" placeholder="Enter Admin Key" class="w-full px-3.5 py-3 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" />
-                <button type="submit" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm">Unlock Admin Dashboard</button>
-              </form>
+          <div class="min-h-screen flex flex-col bg-slate-50">
+            <header class="bg-slate-900 text-white h-16 px-6 flex items-center justify-between">
+              <div class="flex items-center gap-3"><div class="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center font-extrabold">B</div><span class="font-bold text-lg">BOTO Admin</span></div>
+              <span class="text-xs px-3 py-1 rounded-full bg-slate-800 text-slate-300">Separate Administrative System</span>
+            </header>
+            <div class="flex-1 flex items-center justify-center p-4">
+              <div class="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-8">
+                <h1 class="text-xl font-extrabold text-slate-900">Unlock Admin Control Center</h1>
+                <p class="text-sm text-slate-600 mt-1">Sign in with your server-configured Administrator Access Key.</p>
+                <form id="key-form" class="mt-5 space-y-4">
+                  <input id="admin-key" type="password" required autocomplete="off" placeholder="Enter Admin Key" class="w-full px-3.5 py-3 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" />
+                  <button type="submit" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm">Unlock Admin Dashboard</button>
+                </form>
+              </div>
             </div>
           </div>`;
         document.getElementById('key-form').onsubmit = async (e) => {
@@ -83,104 +267,204 @@
 
       const session = ui.sessions.find(s => s.id === ui.selectedId);
       const navItems = [
-        ['overview', 'Overview'],
-        ['settings', 'Election Settings'],
-        ['ballot', 'Ballot Settings'],
-        ['voters', 'Voter Logs'],
-        ['results', 'Results'],
+        ['overview', 'Overview', 'home'],
+        ['settings', 'Election Settings', 'settings'],
+        ['ballot', 'Ballot Settings', 'list'],
+        ['voters', 'Voter Logs', 'users'],
+        ['results', 'Results', 'pie-chart'],
       ];
 
       let body = '';
       if (!session) {
-        body = `<div class="bg-white rounded-xl border p-8 text-center space-y-3"><p class="text-slate-600">No election sessions yet.</p><button id="create-first-btn" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold">Create First Election</button></div>`;
+        body = `
+          <div class="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-4 max-w-xl mx-auto mt-8">
+            <h2 class="text-xl font-bold text-slate-900">No election sessions yet</h2>
+            <p class="text-sm text-slate-600">Create your first multi-tenant election session to start issuing voter tokens and collecting ranked ballots.</p>
+            <button type="button" id="create-first-btn" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold">Create First Election</button>
+          </div>`;
       } else if (ui.nav === 'overview') {
+        const origin = window.location.origin;
+        const cCount = (session.positions || []).reduce((a, p) => a + (p.candidates || []).length, 0);
         body = `
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div class="bg-slate-900 text-white rounded-2xl p-5"><div class="text-xs uppercase text-slate-300">Participation</div><div class="text-3xl font-extrabold mt-1">${session.turnout_pct}%</div><div class="text-xs text-slate-400 mt-1">${session.tokens_voted} / ${session.tokens_issued} tokens</div></div>
-            <div class="bg-white rounded-2xl border p-5"><div class="text-xs uppercase text-slate-500">Ballots Recorded</div><div class="text-3xl font-extrabold mt-1 text-blue-700">${session.ballots_recorded}</div></div>
-            <div class="bg-white rounded-2xl border p-5"><div class="text-xs uppercase text-slate-500">Positions</div><div class="text-3xl font-extrabold mt-1">${session.positions.length}</div></div>
-          </div>`;
-      } else if (ui.nav === 'voters') {
-        body = `
-          <div class="space-y-4">
-            <div class="bg-white rounded-xl border p-4 flex justify-between items-center">
-              <span class="font-bold text-sm">Generate Single-Use Voter Tokens (64-bit)</span>
-              <div class="flex gap-2"><input id="tok-cnt" type="number" min="1" max="50" value="5" class="w-20 px-3 py-1.5 rounded border text-sm" /><button id="gen-btn" class="px-4 py-1.5 rounded bg-blue-600 text-white text-sm font-semibold">Generate</button></div>
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 fade-in">
+            <div class="xl:col-span-8 space-y-5">
+              <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+                <h2 class="text-base font-bold text-slate-900 mb-3">Voting URLs</h2>
+                <div class="space-y-3">
+                  <div><label class="block text-xs font-semibold text-slate-600 mb-1">Public Voter Portal</label><div class="flex"><input readonly value="${origin}/" class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-r-0 rounded-l-lg" /><button type="button" data-copy="${origin}/" class="copy-btn px-3.5 py-2 bg-white border rounded-r-lg text-xs font-semibold">Copy</button></div></div>
+                  <div><label class="block text-xs font-semibold text-slate-600 mb-1">Admin Control Center</label><div class="flex"><input readonly value="${origin}/admin-portal" class="flex-1 px-3 py-2 text-sm bg-slate-50 border border-r-0 rounded-l-lg" /><button type="button" data-copy="${origin}/admin-portal" class="copy-btn px-3.5 py-2 bg-white border rounded-r-lg text-xs font-semibold">Copy</button></div></div>
+                </div>
+              </div>
             </div>
-            <div id="newly-gen" class="hidden bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-xs font-mono"></div>
-            <div class="bg-white rounded-xl border p-4 overflow-x-auto">
-              <table class="w-full text-xs sm:text-sm text-left">
-                <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Voter ID</th><th>Token Prefix</th><th>Time Voted</th><th>Status</th><th>Before Deadline</th></tr></thead>
-                <tbody>${ui.tokens.map(t => `<tr class="border-t"><td class="py-2 font-mono font-bold">${esc(t.voter_id || t.id)}</td><td class="font-mono">${esc(t.token_prefix)}...</td><td>${t.voted_at ? esc(new Date(t.voted_at).toLocaleString()) : '—'}</td><td>${esc(t.status)}</td><td>${t.status === 'voted' ? (t.completed_before_deadline ? 'Before Time Limit' : 'After Expired') : 'Pending'}</td></tr>`).join('')}</tbody>
-              </table>
+            <div class="xl:col-span-4 space-y-4">
+              <div class="rounded-2xl bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 space-y-3">
+                <div class="flex justify-between items-center"><span class="text-xs uppercase font-semibold text-slate-300">Participation</span><i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i></div>
+                <div class="flex justify-between items-baseline"><span class="text-3xl font-extrabold">${session.turnout_pct}%</span><span class="text-xs text-slate-300">${session.tokens_voted} / ${session.tokens_issued} voters</span></div>
+                <div class="h-1.5 rounded-full bg-slate-700 overflow-hidden"><div class="h-full bg-emerald-400" style="width:${session.turnout_pct}%"></div></div>
+              </div>
+              <div class="grid grid-cols-3 gap-3">
+                <button data-go="voters" class="kpi-go text-left rounded-2xl bg-white border p-4"><div class="text-2xl font-extrabold">${session.tokens_issued}</div><div class="text-[11px] font-semibold text-slate-500">Voter Logs</div></button>
+                <button data-go="ballot" class="kpi-go text-left rounded-2xl bg-white border p-4"><div class="text-2xl font-extrabold">${session.positions.length}</div><div class="text-[11px] font-semibold text-slate-500">Positions</div></button>
+                <button data-go="ballot" class="kpi-go text-left rounded-2xl bg-white border p-4"><div class="text-2xl font-extrabold">${cCount}</div><div class="text-[11px] font-semibold text-slate-500">Candidates</div></button>
+              </div>
             </div>
           </div>`;
-      } else if (ui.nav === 'results') {
+      } else if (ui.nav === 'settings') {
+        if (!ui.settingsDraft || ui.settingsDraft.sessionId !== session.id) {
+          ui.settingsDraft = { sessionId: session.id, positions: session.positions.map(p => ({ id: p.id, title: p.title })) };
+        }
         body = `
-          <div class="space-y-4">
-            ${(ui.results?.positions || []).map(p => `
+          <div class="space-y-5 max-w-5xl fade-in">
+            <form id="set-form" class="bg-white rounded-xl border p-5 space-y-4">
+              <h2 class="font-bold text-slate-900">Election Details &amp; Positions</h2>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div><label class="block text-xs font-semibold text-slate-600 mb-1">Title</label><input id="s-title" required value="${esc(session.title)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+                <div><label class="block text-xs font-semibold text-slate-600 mb-1">Organization</label><input id="s-org" required value="${esc(session.organization)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+                <div><label class="block text-xs font-semibold text-slate-600 mb-1">Locality</label><input id="s-loc" required value="${esc(session.locality)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+                <div><label class="block text-xs font-semibold text-slate-600 mb-1">Start Time</label><input id="s-start" type="datetime-local" required value="${toDtLocal(session.start_time)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+                <div><label class="block text-xs font-semibold text-slate-600 mb-1">End Time</label><input id="s-end" type="datetime-local" required value="${toDtLocal(session.end_time)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+              </div>
+              <div class="border-t pt-3 space-y-2">
+                <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-600">Positions</span><button type="button" id="s-add-pos" class="px-3 py-1 rounded bg-blue-600 text-white text-xs font-semibold">+ Add Position</button></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  ${ui.settingsDraft.positions.map((p, pi) => `<div class="flex gap-1.5"><input data-pi="${pi}" value="${esc(p.title)}" class="s-pos flex-1 px-3 py-1.5 rounded-lg border text-sm" /><button type="button" data-pi="${pi}" class="s-rm-pos p-1.5 rounded-lg border border-rose-200 disabled:opacity-30" ${ui.settingsDraft.positions.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-3.5 h-3.5 text-rose-600"></i></button></div>`).join('')}
+                </div>
+              </div>
+              <div class="flex justify-end"><button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Save Settings</button></div>
+            </form>
+            <div class="bg-white rounded-xl border p-5 flex justify-between items-center">
+              <span class="font-bold text-sm">Lifecycle Controls</span>
+              <div class="flex gap-2">
+                ${session.status === 'active' ? `<button type="button" id="close-sess-btn" class="px-4 py-2 rounded-lg bg-amber-600 text-white text-xs font-semibold">Close Election Now</button>` : ''}
+                <button type="button" id="del-sess-btn" class="px-4 py-2 rounded-lg bg-rose-600 text-white text-xs font-semibold">Delete Election</button>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl border p-5 overflow-x-auto">
+              <div class="font-bold text-sm mb-2">Audit Trail</div>
+              <table class="w-full text-xs text-left"><thead><tr class="border-b text-slate-500"><th class="py-1.5">Time</th><th>Role</th><th>Action</th></tr></thead><tbody>${ui.auditLogs.map(l => `<tr class="border-t"><td class="py-1.5">${esc(fmtDate(l.created_at))}</td><td>${esc(l.actor_role)}</td><td class="font-mono text-blue-700">${esc(l.action)}</td></tr>`).join('')}</tbody></table>
+            </div>
+          </div>`;
+      } else if (ui.nav === 'ballot') {
+        const teamSet = new Set(['Independent']);
+        session.positions.forEach(p => p.candidates.forEach(c => { if (c.party_or_slate) teamSet.add(c.party_or_slate); }));
+        const teams = Array.from(teamSet);
+        body = `
+          <div class="space-y-5 max-w-5xl fade-in">
+            <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 flex justify-between items-center">
+              <div><div class="text-xs font-bold uppercase text-blue-700">Selected Election Session</div><div class="font-extrabold text-slate-900">${esc(session.title)} (${esc(session.tenant_code)})</div></div>
+              <button type="button" id="new-sess-btn" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">+ New Election</button>
+            </div>
+            <form id="add-cand-form" class="bg-white rounded-xl border p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <div><label class="block text-xs font-semibold text-slate-600 mb-1">Candidate Name</label><input id="ac-name" required placeholder="Full Name" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
+              <div><label class="block text-xs font-semibold text-slate-600 mb-1">Team</label><select id="ac-team" class="w-full px-3 py-2 rounded-lg border text-sm bg-white">${teams.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select></div>
+              <div><label class="block text-xs font-semibold text-slate-600 mb-1">Position</label><select id="ac-pos" class="w-full px-3 py-2 rounded-lg border text-sm bg-white">${session.positions.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}</select></div>
+              <button type="submit" class="py-2 px-4 rounded-lg bg-slate-900 text-white text-sm font-semibold">Add Candidate</button>
+            </form>
+            ${session.positions.map(p => `
               <section class="bg-white rounded-xl border overflow-hidden">
-                <div class="px-5 py-3 bg-slate-900 text-white font-bold flex justify-between"><span>${esc(p.position_title)}</span><span class="text-xs">${p.total_ballots} ballots</span></div>
-                <div class="p-4 overflow-x-auto">
-                  <table class="w-full text-sm text-left">
-                    <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Rank</th><th>Candidate</th><th class="text-right">1st Choice</th><th class="text-right">MSS</th><th class="text-right">CS</th><th class="text-right">PSS</th><th class="text-right">WCS</th><th class="text-right">WRI</th><th class="text-right">BOTO</th></tr></thead>
-                    <tbody>${p.candidates.map(c => `<tr class="border-t"><td class="py-2 font-bold">#${c.rank}</td><td>${esc(c.name)}</td><td class="text-right">${c.first_choice_votes} (${c.vote_pct}%)</td><td class="text-right font-mono text-xs">${c.mss}</td><td class="text-right font-mono text-xs">${c.cs}</td><td class="text-right font-mono text-xs">${c.pss}</td><td class="text-right font-mono text-xs">${c.wcs}</td><td class="text-right font-mono text-xs">${c.wri}</td><td class="text-right font-mono font-bold text-blue-700">${c.boto_score}</td></tr>`).join('')}</tbody>
-                  </table>
+                <div class="px-5 py-3 bg-slate-900 text-white flex justify-between items-center"><h3 class="font-extrabold text-sm">${esc(p.title)}</h3><span class="text-xs text-slate-300">${p.candidates.length} candidates</span></div>
+                <div class="divide-y">
+                  ${p.candidates.map(c => `
+                    <div class="px-5 py-3 flex justify-between items-center gap-2">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="font-semibold text-sm">${esc(c.name)}</span>
+                        <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-800 border border-blue-200">${esc(c.party_or_slate)}</span>
+                        <span class="px-2.5 py-0.5 rounded-md text-xs font-bold bg-slate-900 text-white">${esc(p.title)}</span>
+                      </div>
+                      <button type="button" data-cid="${c.id}" class="del-cand px-2.5 py-1 rounded border border-rose-200 text-xs text-rose-700 hover:bg-rose-50">Remove</button>
+                    </div>`).join('')}
                 </div>
               </section>`).join('')}
           </div>`;
-      } else if (ui.nav === 'ballot') {
+      } else if (ui.nav === 'voters') {
         body = `
-          <div class="space-y-4">
-            <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 flex justify-between items-center">
-              <div><div class="text-xs font-bold uppercase text-blue-700">Selected Session</div><div class="font-bold">${esc(session.title)}</div></div>
-              <button id="new-sess-btn" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">New Election</button>
+          <div class="space-y-4 fade-in">
+            <div class="bg-white rounded-xl border p-5 flex justify-between items-center">
+              <div><h2 class="font-bold text-sm">Generate Single-Use Voter Tokens (64-bit)</h2><p class="text-xs text-slate-500">Copy generated keys right after creation; only prefixes are stored for lookup.</p></div>
+              <div class="flex gap-2"><input id="tok-cnt" type="number" min="1" max="50" value="5" class="w-20 px-3 py-2 rounded-lg border text-sm" /><button type="button" id="gen-btn" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold">Generate</button></div>
             </div>
-            ${session.positions.map(p => `
-              <div class="bg-white rounded-xl border p-4 space-y-2">
-                <div class="font-bold text-sm">${esc(p.title)}</div>
-                ${p.candidates.map(c => `<div class="flex justify-between items-center text-sm py-1.5 border-t"><span>${esc(c.name)} <span class="text-xs text-slate-500">(${esc(c.party_or_slate)})</span></span><button data-cid="${c.id}" class="del-cand text-xs text-rose-600">Remove</button></div>`).join('')}
-              </div>`).join('')}
+            <div id="newly-gen" class="hidden bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-xs font-mono space-y-1"></div>
+            <div class="bg-white rounded-xl border p-5 overflow-x-auto">
+              <table class="w-full text-xs sm:text-sm text-left">
+                <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Voter ID</th><th>Token Prefix</th><th>Time Voted</th><th>Status</th><th>Deadline Timing</th></tr></thead>
+                <tbody>${ui.tokens.map(t => `<tr class="border-t"><td class="py-2 font-mono font-bold">${esc(t.voter_id || t.id)}</td><td class="font-mono">${esc(t.token_prefix)}...</td><td>${fmtDate(t.voted_at)}</td><td>${esc(t.status)}</td><td>${t.status === 'voted' ? (t.completed_before_deadline ? 'Before Time Limit' : 'After Expired') : 'Pending'}</td></tr>`).join('')}</tbody>
+              </table>
+            </div>
           </div>`;
       } else {
+        // Results tab (two-column equal height)
+        const positions = ui.results?.positions || [];
+        const allItems = [];
+        positions.forEach(p => p.candidates.forEach(c => allItems.push({ p, c, key: `${p.position_id}::${c.id}` })));
+        const sel = allItems.find(x => x.key === ui.selectedResultKey) || allItems[0] || null;
+        if (sel) ui.selectedResultKey = sel.key;
         body = `
-          <div class="space-y-4">
-            <div class="bg-white rounded-xl border p-4 flex justify-between items-center">
-              <span class="font-bold text-sm">Session Controls</span>
-              <div class="flex gap-2">
-                <button id="close-sess-btn" class="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold">Close Election Now</button>
-                <button id="del-sess-btn" class="px-3 py-1.5 rounded bg-rose-600 text-white text-xs font-semibold">Delete Election</button>
-              </div>
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:items-stretch fade-in">
+            <div class="lg:col-span-5 lg:h-[600px] lg:overflow-y-auto pr-1 space-y-4">
+              ${positions.map(p => `
+                <section class="bg-white rounded-xl border overflow-hidden">
+                  <div class="px-4 py-3 bg-slate-900 text-white flex justify-between"><h3 class="font-extrabold text-sm">${esc(p.position_title)}</h3><span class="text-xs text-slate-300">${p.total_ballots} ballots</span></div>
+                  <div class="p-3 flex flex-col gap-2 bg-slate-50">
+                    ${p.candidates.map(c => {
+                      const k = `${p.position_id}::${c.id}`, active = sel && sel.key === k;
+                      return `<button type="button" data-rk="${k}" class="res-row w-full text-left p-3 rounded-xl flex justify-between items-center ${active ? 'bg-blue-50 border-2 border-blue-600 ring-2 ring-blue-200' : 'bg-white border border-slate-200'}"><div><div class="font-bold text-sm">#${c.rank} ${esc(c.name)}</div><div class="text-xs text-slate-500">${esc(c.party)}</div></div><div class="text-right"><span class="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono font-bold text-xs text-blue-800">${c.boto_score}</span><div class="text-[11px] text-slate-500 mt-0.5">${c.first_choice_votes} (${c.vote_pct}%)</div></div></button>`;
+                    }).join('')}
+                  </div>
+                </section>`).join('')}
             </div>
-            <div class="bg-white rounded-xl border p-4 overflow-x-auto">
-              <div class="font-bold text-sm mb-2">Audit Trail</div>
-              <table class="w-full text-xs text-left"><thead><tr class="border-b text-slate-500"><th class="py-1.5">Time</th><th>Role</th><th>Action</th></tr></thead><tbody>${ui.auditLogs.map(l => `<tr class="border-t"><td class="py-1.5">${esc(l.created_at)}</td><td>${esc(l.actor_role)}</td><td class="font-mono text-blue-700">${esc(l.action)}</td></tr>`).join('')}</tbody></table>
+            <div class="lg:col-span-7 lg:h-[600px] flex flex-col">
+              ${sel ? `
+                <div class="bg-white rounded-xl border p-5 flex-1 flex flex-col justify-between gap-3">
+                  <div class="flex justify-between items-start border-b pb-3">
+                    <div><span class="text-xs font-bold uppercase text-blue-700">${esc(sel.p.position_title)}</span><h3 class="text-xl font-extrabold">${esc(sel.c.name)}</h3></div>
+                    <div class="bg-blue-600 text-white px-4 py-2 rounded-xl text-right"><div class="text-[10px] uppercase">BOTO Score</div><div class="text-2xl font-extrabold font-mono">${sel.c.boto_score}</div></div>
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
+                    ${[['MSS', sel.c.mss], ['CS', sel.c.cs], ['PSS', sel.c.pss], ['WCS', sel.c.wcs], ['WRI', sel.c.wri]].map(([l, v]) => `<div class="p-2 rounded bg-blue-50 border border-blue-200"><div class="text-slate-600 font-semibold">${l}</div><div class="font-mono font-extrabold text-blue-800 mt-0.5">${v}</div></div>`).join('')}
+                  </div>
+                  <div class="relative h-56"><canvas id="res-chart"></canvas></div>
+                </div>` : '<div class="bg-white rounded-xl border p-6 text-sm text-slate-500">No results yet.</div>'}
             </div>
           </div>`;
       }
 
       root.innerHTML = `
         <div class="flex-1 flex min-h-screen">
-          <aside class="w-56 bg-slate-900 text-slate-300 flex flex-col">
-            <div class="h-14 bg-blue-600 text-white px-4 flex items-center font-bold">BOTO Admin</div>
+          <aside class="w-56 bg-slate-900 text-slate-300 flex flex-col shrink-0 hidden md:flex">
+            <div class="h-14 bg-blue-600 text-white px-4 flex items-center font-bold text-lg">BOTO Admin</div>
             <nav class="py-3 flex-1 space-y-0.5">
-              ${navItems.map(([id, lbl]) => `<button data-nav="${id}" class="nav-btn w-full text-left px-4 py-2.5 text-sm ${ui.nav === id ? 'bg-slate-800 text-white border-l-4 border-blue-500' : 'hover:bg-slate-800/60'}">${lbl}</button>`).join('')}
+              ${navItems.map(([id, lbl, ic]) => `<button type="button" data-nav="${id}" class="nav-btn w-full text-left px-4 py-2.5 flex items-center gap-2.5 text-sm ${ui.nav === id ? 'bg-slate-800 text-white border-l-4 border-blue-500' : 'hover:bg-slate-800/60'}"><i data-lucide="${ic}" class="w-4 h-4"></i><span>${lbl}</span></button>`).join('')}
             </nav>
-            <button id="logout-btn" class="p-4 text-xs text-left border-t border-slate-800 hover:text-white">Sign Out</button>
+            <button type="button" id="logout-btn" class="p-4 text-xs text-left border-t border-slate-800 hover:text-white">Sign Out</button>
           </aside>
-          <div class="flex-1 flex flex-col">
-            <header class="h-14 bg-white border-b px-6 flex items-center justify-between">
-              <select id="sess-sel" class="font-bold text-sm bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
-                ${ui.sessions.map(s => `<option value="${s.id}" ${s.id === ui.selectedId ? 'selected' : ''}>${esc(s.title)} (${esc(s.status)})</option>`).join('')}
-              </select>
+          <div class="flex-1 flex flex-col min-w-0">
+            <header class="h-14 bg-white border-b px-4 sm:px-6 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2 bg-blue-50 border border-blue-200 rounded-lg px-3 py-1.5">
+                <select id="sess-sel" class="font-bold text-sm bg-transparent focus:outline-none">
+                  ${ui.sessions.length ? ui.sessions.map(s => `<option value="${s.id}" ${s.id === ui.selectedId ? 'selected' : ''}>${esc(s.title)} (${esc(s.status)})</option>`).join('') : '<option value="">No Sessions</option>'}
+                </select>
+              </div>
+              <button type="button" id="top-logout" class="md:hidden px-3 py-1 rounded border text-xs">Sign Out</button>
             </header>
-            <main class="p-6 flex-1">${body}</main>
+            <div class="md:hidden bg-slate-900 px-3 py-2 flex gap-1.5 overflow-x-auto">
+              ${navItems.map(([id, lbl]) => `<button type="button" data-nav="${id}" class="nav-btn px-3 py-1.5 rounded text-xs whitespace-nowrap ${ui.nav === id ? 'bg-blue-600 text-white' : 'text-slate-300'}">${lbl}</button>`).join('')}
+            </div>
+            <main class="p-4 sm:p-6 flex-1">${body}</main>
           </div>
         </div>`;
 
+      if (window.lucide) lucide.createIcons();
       document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => { ui.nav = b.dataset.nav; render(); });
-      document.getElementById('logout-btn').onclick = () => { ui.token = ''; sessionStorage.removeItem(TOKEN_STORAGE); render(); };
+      document.querySelectorAll('.kpi-go').forEach(b => b.onclick = () => { ui.nav = b.dataset.go; render(); });
+      document.querySelectorAll('.copy-btn').forEach(b => b.onclick = () => copyText(b.dataset.copy));
+      const outFn = () => { ui.token = ''; sessionStorage.removeItem(TOKEN_STORAGE); render(); };
+      const lb = document.getElementById('logout-btn'); if (lb) lb.onclick = outFn;
+      const tlb = document.getElementById('top-logout'); if (tlb) tlb.onclick = outFn;
       document.getElementById('sess-sel').onchange = async (e) => { ui.selectedId = e.target.value; await loadDashboardData(); };
+
+      const cfBtn = document.getElementById('create-first-btn'); if (cfBtn) cfBtn.onclick = openCreateModal;
+      const nsBtn = document.getElementById('new-sess-btn'); if (nsBtn) nsBtn.onclick = openCreateModal;
+
       const genBtn = document.getElementById('gen-btn');
       if (genBtn) genBtn.onclick = async () => {
         try {
@@ -188,14 +472,65 @@
           const d = await api('/api/admin/tokens', { method: 'POST', body: JSON.stringify({ session_id: ui.selectedId, count: cnt }) });
           await loadDashboardData();
           const box = document.getElementById('newly-gen');
-          if (box) { box.classList.remove('hidden'); box.textContent = 'New Tokens: ' + d.generated_tokens.map(x => x.token_key).join(', '); }
+          if (box) { box.classList.remove('hidden'); box.innerHTML = '<strong>Copy New Voter Tokens:</strong><br>' + d.generated_tokens.map(x => `${esc(x.voter_id)}: ${esc(x.token_key)}`).join('<br>'); }
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+
+      const addCandForm = document.getElementById('add-cand-form');
+      if (addCandForm) addCandForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api(`/api/admin/sessions/${ui.selectedId}/candidates`, {
+            method: 'POST',
+            body: JSON.stringify({ name: document.getElementById('ac-name').value.trim(), party_or_slate: document.getElementById('ac-team').value, position_id: document.getElementById('ac-pos').value }),
+          });
+          showToast('Candidate added!', 'success');
+          await loadDashboardData();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+      document.querySelectorAll('.del-cand').forEach(b => b.onclick = async () => { await api(`/api/admin/candidates/${b.dataset.cid}`, { method: 'DELETE' }); await loadDashboardData(); });
+
+      const sAddPos = document.getElementById('s-add-pos');
+      if (sAddPos) sAddPos.onclick = () => { document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value; }); ui.settingsDraft.positions.push({ id: 'new-' + Date.now(), title: '' }); render(); };
+      document.querySelectorAll('.s-rm-pos').forEach(b => b.onclick = () => { document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value; }); if (ui.settingsDraft.positions.length > 1) { ui.settingsDraft.positions.splice(+b.dataset.pi, 1); render(); } });
+      const setForm = document.getElementById('set-form');
+      if (setForm) setForm.onsubmit = async (e) => {
+        e.preventDefault();
+        document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value.trim(); });
+        try {
+          await api(`/api/admin/sessions/${ui.selectedId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              title: document.getElementById('s-title').value.trim(),
+              organization: document.getElementById('s-org').value.trim(),
+              locality: document.getElementById('s-loc').value.trim(),
+              start_time: new Date(document.getElementById('s-start').value).toISOString(),
+              end_time: new Date(document.getElementById('s-end').value).toISOString(),
+              positions: ui.settingsDraft.positions,
+            }),
+          });
+          showToast('Settings saved!', 'success');
+          await loadDashboardData();
         } catch (err) { showToast(err.message, 'error'); }
       };
       const closeBtn = document.getElementById('close-sess-btn');
       if (closeBtn) closeBtn.onclick = async () => { await api(`/api/admin/sessions/${ui.selectedId}/close`, { method: 'POST' }); await loadDashboardData(); };
       const delBtn = document.getElementById('del-sess-btn');
       if (delBtn) delBtn.onclick = async () => { await api(`/api/admin/sessions/${ui.selectedId}`, { method: 'DELETE' }); ui.selectedId = ''; await loadDashboardData(); };
-      document.querySelectorAll('.del-cand').forEach(b => b.onclick = async () => { await api(`/api/admin/candidates/${b.dataset.cid}`, { method: 'DELETE' }); await loadDashboardData(); });
+
+      document.querySelectorAll('.res-row').forEach(b => b.onclick = () => { ui.selectedResultKey = b.dataset.rk; render(); });
+      if (ui.nav === 'results' && window.Chart && ui.selectedResultKey && ui.results) {
+        const [pid] = ui.selectedResultKey.split('::');
+        const p = (ui.results.positions || []).find(x => x.position_id === pid);
+        const canvas = document.getElementById('res-chart');
+        if (p && canvas) {
+          ui.chart = new Chart(canvas, {
+            type: 'bar',
+            data: { labels: p.candidates.map(c => c.name), datasets: [{ data: p.candidates.map(c => c.first_choice_votes), backgroundColor: p.candidates.map(c => (`${p.position_id}::${c.id}` === ui.selectedResultKey) ? '#2563eb' : '#cbd5e1'), borderRadius: 6 }] },
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } },
+          });
+        }
+      }
     }
     if (ui.token) loadDashboardData().catch(() => render()); else render();
   </script>
