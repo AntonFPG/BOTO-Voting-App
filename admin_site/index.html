@@ -11,7 +11,15 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
   <style>
-    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; color: #0f172a; }
+    input:not([type="checkbox"]):not([type="radio"]), select {
+      border-color: #94a3b8 !important; /* slate-400 for crisp input contrast */
+      color: #0f172a;
+    }
+    input::placeholder { color: #64748b; }
+    .bg-white.border, .bg-white.rounded-xl.border, .bg-white.rounded-2xl.border {
+      border-color: #cbd5e1 !important; /* slate-300 for clearer card borders */
+    }
     .fade-in { animation: fadeIn 0.2s ease-out; }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
     @media print { aside, header, .no-print { display: none !important; } body { background: #fff !important; } }
@@ -160,7 +168,8 @@
                 <div class="rounded-xl border bg-slate-50 p-3.5 space-y-2">
                   <div class="flex gap-2 items-center">
                     <input data-pi="${pi}" value="${esc(pos.title)}" placeholder="Position title" class="d-pos flex-1 px-3 py-1.5 rounded-lg border bg-white text-sm font-semibold" />
-                    <button type="button" data-pi="${pi}" class="mc-rm-pos p-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-30" ${createDraft.positions.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-4 h-4 text-rose-600"></i></button>
+                    <button type="button" data-pi="${pi}" class="mc-ok-pos p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm" title="Confirm Position"><i data-lucide="check" class="w-4 h-4"></i></button>
+                    <button type="button" data-pi="${pi}" class="mc-rm-pos p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-40" ${createDraft.positions.length <= 1 ? 'disabled' : ''} title="Remove Position"><i data-lucide="x" class="w-4 h-4"></i></button>
                   </div>
                   <div class="pl-3 border-l-2 border-blue-200 space-y-2">
                     ${pos.candidates.map((c, ci) => `
@@ -184,6 +193,21 @@
       if (window.lucide) lucide.createIcons();
       document.getElementById('mc-close').onclick = closeModal;
       document.getElementById('mc-cancel').onclick = closeModal;
+      document.querySelectorAll('.d-team').forEach(inp => inp.oninput = () => {
+        syncCreateDraft();
+        const opts = createDraft.teams.map(t => t.trim()).filter(Boolean);
+        const list = opts.length ? opts : ['Independent'];
+        document.querySelectorAll('.d-cteam').forEach(sel => {
+          const cur = sel.value;
+          sel.innerHTML = list.map(tm => `<option value="${esc(tm)}" ${tm === cur ? 'selected' : ''}>${esc(tm)}</option>`).join('');
+        });
+      });
+      document.querySelectorAll('.mc-ok-pos').forEach(b => b.onclick = () => {
+        syncCreateDraft();
+        const title = (createDraft.positions[+b.dataset.pi]?.title || '').trim();
+        if (!title) { showToast('Position title cannot be blank.', 'warning'); return; }
+        showToast(`Position "${title}" confirmed.`, 'success');
+      });
       document.getElementById('mc-add-team').onclick = () => { syncCreateDraft(); createDraft.teams.push(''); renderCreateModal(); };
       document.querySelectorAll('.mc-rm-team').forEach(b => b.onclick = () => { syncCreateDraft(); if (createDraft.teams.length > 1) { createDraft.teams.splice(+b.dataset.ti, 1); renderCreateModal(); } });
       document.getElementById('mc-add-pos').onclick = () => { syncCreateDraft(); const d = createDraft.teams.find(t => t.trim()) || 'Independent'; createDraft.positions.push({ title: '', candidates: [{ name: '', team: d.trim() }] }); renderCreateModal(); };
@@ -217,6 +241,7 @@
               locality: createDraft.locality.trim(),
               start_time: now.toISOString(),
               end_time: end.toISOString(),
+              teams: cleanTeams,
               positions: createDraft.positions.map(p => ({
                 title: p.title.trim(),
                 candidates: p.candidates.map(c => ({ name: c.name.trim(), party_or_slate: c.team || 'Independent' })),
@@ -311,7 +336,13 @@
           </div>`;
       } else if (ui.nav === 'settings') {
         if (!ui.settingsDraft || ui.settingsDraft.sessionId !== session.id) {
-          ui.settingsDraft = { sessionId: session.id, positions: session.positions.map(p => ({ id: p.id, title: p.title })) };
+          const baseTeams = (Array.isArray(session.teams) && session.teams.length) ? session.teams : ['Independent'];
+          ui.settingsDraft = {
+            sessionId: session.id,
+            originalTeams: [...baseTeams],
+            teams: baseTeams.map(t => ({ original: t, value: t })),
+            positions: session.positions.map(p => ({ id: p.id, title: p.title })),
+          };
         }
         body = `
           <div class="space-y-5 max-w-5xl fade-in">
@@ -324,10 +355,16 @@
                 <div><label class="block text-xs font-semibold text-slate-600 mb-1">Start Time</label><input id="s-start" type="datetime-local" required value="${toDtLocal(session.start_time)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
                 <div><label class="block text-xs font-semibold text-slate-600 mb-1">End Time</label><input id="s-end" type="datetime-local" required value="${toDtLocal(session.end_time)}" class="w-full px-3 py-2 rounded-lg border text-sm" /></div>
               </div>
-              <div class="border-t pt-3 space-y-2">
-                <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-600">Positions</span><button type="button" id="s-add-pos" class="px-3 py-1 rounded bg-blue-600 text-white text-xs font-semibold">+ Add Position</button></div>
+              <div class="border-t border-slate-200 pt-4 space-y-2">
+                <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-700">Teams / Slates</span><button type="button" id="s-add-team" class="px-3 py-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold">+ Add Team</button></div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  ${ui.settingsDraft.positions.map((p, pi) => `<div class="flex gap-1.5"><input data-pi="${pi}" value="${esc(p.title)}" class="s-pos flex-1 px-3 py-1.5 rounded-lg border text-sm" /><button type="button" data-pi="${pi}" class="s-rm-pos p-1.5 rounded-lg border border-rose-200 disabled:opacity-30" ${ui.settingsDraft.positions.length <= 1 ? 'disabled' : ''}><i data-lucide="x" class="w-3.5 h-3.5 text-rose-600"></i></button></div>`).join('')}
+                  ${ui.settingsDraft.teams.map((t, ti) => `<div class="flex gap-1.5 items-center"><input data-ti="${ti}" value="${esc(t.value)}" placeholder="Team name" class="s-team flex-1 px-3 py-1.5 rounded-lg border text-sm" /><button type="button" data-ti="${ti}" class="s-rm-team p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-40" ${ui.settingsDraft.teams.length <= 1 ? 'disabled' : ''} title="Remove Team"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div>`).join('')}
+                </div>
+              </div>
+              <div class="border-t border-slate-200 pt-4 space-y-2">
+                <div class="flex justify-between items-center"><span class="text-xs font-bold uppercase text-slate-700">Positions</span><button type="button" id="s-add-pos" class="px-3 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">+ Add Position</button></div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  ${ui.settingsDraft.positions.map((p, pi) => `<div class="flex gap-1.5 items-center"><input data-pi="${pi}" value="${esc(p.title)}" placeholder="Position title" class="s-pos flex-1 px-3 py-1.5 rounded-lg border text-sm" /><button type="button" data-pi="${pi}" class="s-ok-pos p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm" title="Confirm Position"><i data-lucide="check" class="w-3.5 h-3.5"></i></button><button type="button" data-pi="${pi}" class="s-rm-pos p-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-40" ${ui.settingsDraft.positions.length <= 1 ? 'disabled' : ''} title="Remove Position"><i data-lucide="x" class="w-3.5 h-3.5"></i></button></div>`).join('')}
                 </div>
               </div>
               <div class="flex justify-end"><button type="submit" class="px-5 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">Save Settings</button></div>
@@ -345,8 +382,8 @@
             </div>
           </div>`;
       } else if (ui.nav === 'ballot') {
-        const teamSet = new Set(['Independent']);
-        session.positions.forEach(p => p.candidates.forEach(c => { if (c.party_or_slate) teamSet.add(c.party_or_slate); }));
+        const teamSet = new Set(Array.isArray(session.teams) && session.teams.length ? session.teams : ['Independent']);
+        session.positions.forEach(p => p.candidates.forEach(c => { if (c.party_or_slate && c.party_or_slate !== 'Unassigned') teamSet.add(c.party_or_slate); }));
         const teams = Array.from(teamSet);
         body = `
           <div class="space-y-5 max-w-5xl fade-in">
@@ -490,13 +527,34 @@
       };
       document.querySelectorAll('.del-cand').forEach(b => b.onclick = async () => { await api(`/api/admin/candidates/${b.dataset.cid}`, { method: 'DELETE' }); await loadDashboardData(); });
 
+      function syncSetDraft() {
+        document.querySelectorAll('.s-team').forEach(i => { ui.settingsDraft.teams[+i.dataset.ti].value = i.value; });
+        document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value; });
+      }
+      const sAddTeam = document.getElementById('s-add-team');
+      if (sAddTeam) sAddTeam.onclick = () => { syncSetDraft(); ui.settingsDraft.teams.push({ original: null, value: '' }); render(); };
+      document.querySelectorAll('.s-rm-team').forEach(b => b.onclick = () => { syncSetDraft(); if (ui.settingsDraft.teams.length > 1) { ui.settingsDraft.teams.splice(+b.dataset.ti, 1); render(); } });
       const sAddPos = document.getElementById('s-add-pos');
-      if (sAddPos) sAddPos.onclick = () => { document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value; }); ui.settingsDraft.positions.push({ id: 'new-' + Date.now(), title: '' }); render(); };
-      document.querySelectorAll('.s-rm-pos').forEach(b => b.onclick = () => { document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value; }); if (ui.settingsDraft.positions.length > 1) { ui.settingsDraft.positions.splice(+b.dataset.pi, 1); render(); } });
+      if (sAddPos) sAddPos.onclick = () => { syncSetDraft(); ui.settingsDraft.positions.push({ id: 'new-' + Date.now(), title: '' }); render(); };
+      document.querySelectorAll('.s-ok-pos').forEach(b => b.onclick = () => {
+        syncSetDraft();
+        const title = (ui.settingsDraft.positions[+b.dataset.pi]?.title || '').trim();
+        if (!title) { showToast('Position title cannot be blank.', 'warning'); return; }
+        showToast(`Position "${title}" confirmed. Click Save Settings to persist.`, 'success');
+      });
+      document.querySelectorAll('.s-rm-pos').forEach(b => b.onclick = () => { syncSetDraft(); if (ui.settingsDraft.positions.length > 1) { ui.settingsDraft.positions.splice(+b.dataset.pi, 1); render(); } });
       const setForm = document.getElementById('set-form');
       if (setForm) setForm.onsubmit = async (e) => {
         e.preventDefault();
-        document.querySelectorAll('.s-pos').forEach(i => { ui.settingsDraft.positions[+i.dataset.pi].title = i.value.trim(); });
+        syncSetDraft();
+        const cleanTeams = ui.settingsDraft.teams.map(t => t.value.trim());
+        if (cleanTeams.some(t => !t)) { showToast('Team slots cannot be blank.', 'warning'); return; }
+        if (new Set(cleanTeams.map(t => t.toLowerCase())).size !== cleanTeams.length) { showToast('Duplicate team names are not allowed.', 'warning'); return; }
+        const cleanPos = ui.settingsDraft.positions.map(p => ({ id: p.id, title: p.title.trim() }));
+        if (cleanPos.some(p => !p.title)) { showToast('Position slots cannot be blank.', 'warning'); return; }
+        if (new Set(cleanPos.map(p => p.title.toLowerCase())).size !== cleanPos.length) { showToast('Duplicate position titles are not allowed.', 'warning'); return; }
+        const teamRenames = {};
+        ui.settingsDraft.teams.forEach(t => { if (t.original && t.original !== t.value.trim()) teamRenames[t.original] = t.value.trim(); });
         try {
           await api(`/api/admin/sessions/${ui.selectedId}`, {
             method: 'PATCH',
@@ -506,10 +564,12 @@
               locality: document.getElementById('s-loc').value.trim(),
               start_time: new Date(document.getElementById('s-start').value).toISOString(),
               end_time: new Date(document.getElementById('s-end').value).toISOString(),
-              positions: ui.settingsDraft.positions,
+              teams: cleanTeams,
+              team_renames: teamRenames,
+              positions: cleanPos,
             }),
           });
-          showToast('Settings saved!', 'success');
+          showToast('Election settings & teams saved!', 'success');
           await loadDashboardData();
         } catch (err) { showToast(err.message, 'error'); }
       };

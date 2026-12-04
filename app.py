@@ -212,6 +212,7 @@ class CreateSessionRequest(BaseModel):
     description: str = Field(default="", max_length=1000)
     start_time: str
     end_time: str
+    teams: List[str] = Field(default_factory=lambda: ["Independent"])
     positions: List[PositionInput] = Field(..., min_items=1)
 
 
@@ -221,6 +222,8 @@ class UpdateSessionRequest(BaseModel):
     locality: str = Field(..., min_length=2, max_length=255)
     start_time: str
     end_time: str
+    teams: List[str] = Field(default_factory=lambda: ["Independent"])
+    team_renames: Dict[str, str] = Field(default_factory=dict)
     positions: List[Dict[str, str]] = Field(..., min_items=1)
 
 
@@ -399,6 +402,8 @@ def admin_list_sessions(claims=Depends(require_admin)):
         sessions = []
         for r in rows:
             s = sync_session_lifecycle(conn, r["id"])
+            raw_teams = s.get("teams_json") or '["Independent"]'
+            s["teams"] = json.loads(raw_teams) if isinstance(raw_teams, str) else raw_teams
             s["positions"] = get_session_slate(conn, s["id"])
             counts = conn.execute("SELECT status, COUNT(*) AS cnt FROM voter_tokens WHERE session_id = ? GROUP BY status", (s["id"],)).fetchall()
             cmap = {c["status"]: c["cnt"] for c in counts}
@@ -431,12 +436,12 @@ def admin_create_session(req: CreateSessionRequest, claims=Depends(require_admin
     try:
         with atomic_write_tx(conn):
             conn.execute(
-                "INSERT INTO voting_sessions (id, tenant_code, title, organization, locality, description, start_time, end_time, status, created_by, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO voting_sessions (id, tenant_code, title, organization, locality, description, start_time, end_time, status, teams_json, created_by, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     session_id, clean_input(req.tenant_code.upper(), 16), clean_input(req.title, 255),
                     clean_input(req.organization, 255), clean_input(req.locality, 255), clean_input(req.description, 1000),
-                    start_dt.isoformat(), end_dt.isoformat(), initial_status, claims["sub"], now_iso,
+                    start_dt.isoformat(), end_dt.isoformat(), initial_status, json.dumps([clean_input(t, 120) for t in req.teams if clean_input(t, 120)] or ["Independent"]), claims["sub"], now_iso,
                 ),
             )
             for p_idx, pos in enumerate(req.positions, start=1):
@@ -461,10 +466,19 @@ def admin_update_session(session_id: str, req: UpdateSessionRequest, claims=Depe
     conn = get_connection()
     try:
         with atomic_write_tx(conn):
+            clean_teams = [clean_input(t, 120) for t in req.teams if clean_input(t, 120)] or ["Independent"]
             conn.execute(
-                "UPDATE voting_sessions SET title = ?, organization = ?, locality = ?, start_time = ?, end_time = ? WHERE id = ?",
-                (clean_input(req.title, 255), clean_input(req.organization, 255), clean_input(req.locality, 255), parse_iso(req.start_time).isoformat(), parse_iso(req.end_time).isoformat(), session_id),
+                "UPDATE voting_sessions SET title = ?, organization = ?, locality = ?, start_time = ?, end_time = ?, teams_json = ? WHERE id = ?",
+                (clean_input(req.title, 255), clean_input(req.organization, 255), clean_input(req.locality, 255), parse_iso(req.start_time).isoformat(), parse_iso(req.end_time).isoformat(), json.dumps(clean_teams), session_id),
             )
+            for old_t, new_t in req.team_renames.items():
+                conn.execute("UPDATE candidates SET party_or_slate = ? WHERE session_id = ? AND party_or_slate = ?", (clean_input(new_t, 120), session_id, old_t))
+            # Mark candidates whose team was removed as Unassigned
+            c_rows = conn.execute("SELECT id, party_or_slate FROM candidates WHERE session_id = ?", (session_id,)).fetchall()
+            team_set = set(clean_teams)
+            for cr in c_rows:
+                if cr["party_or_slate"] not in team_set:
+                    conn.execute("UPDATE candidates SET party_or_slate = 'Unassigned' WHERE id = ?", (cr["id"],))
             existing_pos = {r["id"] for r in conn.execute("SELECT id FROM positions WHERE session_id = ?", (session_id,)).fetchall()}
             kept_ids = set()
             for idx, p in enumerate(req.positions, start=1):

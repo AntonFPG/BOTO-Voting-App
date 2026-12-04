@@ -89,6 +89,7 @@ def init_db(conn) -> None:
                 start_time TIMESTAMPTZ NOT NULL,
                 end_time TIMESTAMPTZ NOT NULL,
                 status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'active', 'completed')),
+                teams_json TEXT NOT NULL DEFAULT '["Independent"]',
                 created_by TEXT NOT NULL REFERENCES users(id),
                 created_at TIMESTAMPTZ NOT NULL
             );""",
@@ -140,6 +141,7 @@ def init_db(conn) -> None:
         ]
         for s in stmts:
             conn.execute(s)
+        conn.execute("ALTER TABLE voting_sessions ADD COLUMN IF NOT EXISTS teams_json TEXT NOT NULL DEFAULT '[\"Independent\"]';")
         return
 
     conn.executescript(
@@ -165,6 +167,7 @@ def init_db(conn) -> None:
             start_time TEXT NOT NULL,
             end_time TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'active', 'completed')),
+            teams_json TEXT NOT NULL DEFAULT '["Independent"]',
             created_by TEXT NOT NULL REFERENCES users(id),
             created_at TEXT NOT NULL
         );
@@ -220,3 +223,6 @@ def init_db(conn) -> None:
         );
         """
     )
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(voting_sessions);").fetchall()]
+    if "teams_json" not in cols:
+        conn.execute("ALTER TABLE voting_sessions ADD COLUMN teams_json TEXT NOT NULL DEFAULT '[\"Independent\"]';")
