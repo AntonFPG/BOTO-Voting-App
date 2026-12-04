@@ -93,21 +93,23 @@ def hour_rounded_iso() -> str:
     return now.replace(minute=0, second=0, microsecond=0).isoformat()
 
 
-def parse_iso(dt_str: str) -> datetime:
-    dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+def parse_iso(dt_str) -> datetime:
+    if isinstance(dt_str, datetime):
+        return dt_str if dt_str.tzinfo else dt_str.replace(tzinfo=timezone.utc)
+    dt = datetime.fromisoformat(str(dt_str).replace("Z", "+00:00"))
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
 
 
 def ensure_default_admin_row(conn) -> str:
-    row = conn.execute("SELECT id FROM users WHERE role = 'admin' AND is_active = 1 LIMIT 1").fetchone()
+    row = conn.execute("SELECT id FROM users WHERE role = 'admin' AND is_active = TRUE LIMIT 1").fetchone()
     if row:
         return row["id"]
     uid = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO users (id, email, full_name, role, locality, password_hash, is_active, created_at) "
-        "VALUES (?, ?, ?, 'admin', ?, ?, 1, ?)",
+        "VALUES (?, ?, ?, 'admin', ?, ?, TRUE, ?)",
         (uid, "admin@boto.local", "System Admin", "All Localities", hash_password(secrets.token_hex(16)), iso_now()),
     )
     return uid
@@ -357,7 +359,7 @@ def submit_ballot(req: VoteSubmitRequest):
                     raise HTTPException(status_code=422, detail=f"Complete preference ranking required for '{pos['title']}'.")
                 sanitized_rankings[pid] = submitted
 
-            before_deadline = 1 if now <= parse_iso(session["end_time"]) else 0
+            before_deadline = now <= parse_iso(session["end_time"])
             cur = conn.execute(
                 "UPDATE voter_tokens SET status = 'voted', voted_at = ?, completed_before_deadline = ?, active_lock_id = NULL "
                 "WHERE id = ? AND status != 'voted' AND (active_lock_id IS NULL OR active_lock_id = ?)",
