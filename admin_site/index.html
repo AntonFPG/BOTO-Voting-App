@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BOTO — Admin Control Center</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col font-sans">
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4"></div>
+  <div id="app-root" class="flex-1 flex flex-col"></div>
+
+  <script>
+    const TOKEN_STORAGE = 'boto_admin_bearer_token';
+    function esc(s) { const d = document.createElement('div'); d.textContent = String(s ?? ''); return d.innerHTML; }
+    function showToast(msg, type = 'info') {
+      const c = document.getElementById('toast-container');
+      const cls = { info: 'bg-slate-900', success: 'bg-emerald-600', error: 'bg-rose-600', warning: 'bg-amber-600' }[type] || 'bg-slate-900';
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white ${cls}`;
+      el.textContent = msg; c.appendChild(el); setTimeout(() => el.remove(), 4000);
+    }
+
+    let ui = { token: sessionStorage.getItem(TOKEN_STORAGE) || '', nav: 'overview', sessions: [], selectedId: '', tokens: [], results: null, auditLogs: [] };
+
+    async function api(path, opts = {}) {
+      const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+      if (ui.token) headers['Authorization'] = `Bearer ${ui.token}`;
+      const res = await fetch(path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        ui.token = ''; sessionStorage.removeItem(TOKEN_STORAGE); render();
+        throw new Error(data.detail || 'Authentication required');
+      }
+      if (!res.ok) throw new Error(data.detail || 'Request failed');
+      return data;
+    }
+
+    async function loadDashboardData() {
+      const sData = await api('/api/admin/sessions');
+      ui.sessions = sData.sessions || [];
+      if (!ui.selectedId || !ui.sessions.some(s => s.id === ui.selectedId)) {
+        ui.selectedId = ui.sessions[0]?.id || '';
+      }
+      if (ui.selectedId) {
+        const [tData, rData, aData] = await Promise.all([
+          api(`/api/admin/tokens/${ui.selectedId}`),
+          api(`/api/admin/results/${ui.selectedId}`),
+          api('/api/admin/audit-logs?limit=50'),
+        ]);
+        ui.tokens = tData.tokens || [];
+        ui.results = rData.results || null;
+        ui.auditLogs = aData.audit_logs || [];
+      }
+      render();
+    }
+
+    function render() {
+      const root = document.getElementById('app-root');
+      if (!ui.token) {
+        root.innerHTML = `
+          <div class="flex-1 flex items-center justify-center p-4">
+            <div class="max-w-md w-full bg-white rounded-2xl border border-slate-200 shadow-sm p-8">
+              <h1 class="text-xl font-extrabold text-slate-900">BOTO Admin Control Center</h1>
+              <p class="text-sm text-slate-600 mt-1">Sign in with the server-configured Administrator Access Key.</p>
+              <form id="key-form" class="mt-5 space-y-4">
+                <input id="admin-key" type="password" required autocomplete="off" placeholder="Enter Admin Key" class="w-full px-3.5 py-3 rounded-xl border border-slate-300 font-mono text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" />
+                <button type="submit" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm">Unlock Admin Dashboard</button>
+              </form>
+            </div>
+          </div>`;
+        document.getElementById('key-form').onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            const data = await api('/api/auth/key-login', { method: 'POST', body: JSON.stringify({ access_key: document.getElementById('admin-key').value }) });
+            ui.token = data.access_token;
+            sessionStorage.setItem(TOKEN_STORAGE, ui.token);
+            await loadDashboardData();
+          } catch (err) { showToast(err.message, 'error'); }
+        };
+        return;
+      }
+
+      const session = ui.sessions.find(s => s.id === ui.selectedId);
+      const navItems = [
+        ['overview', 'Overview'],
+        ['settings', 'Election Settings'],
+        ['ballot', 'Ballot Settings'],
+        ['voters', 'Voter Logs'],
+        ['results', 'Results'],
+      ];
+
+      let body = '';
+      if (!session) {
+        body = `<div class="bg-white rounded-xl border p-8 text-center space-y-3"><p class="text-slate-600">No election sessions yet.</p><button id="create-first-btn" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold">Create First Election</button></div>`;
+      } else if (ui.nav === 'overview') {
+        body = `
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-slate-900 text-white rounded-2xl p-5"><div class="text-xs uppercase text-slate-300">Participation</div><div class="text-3xl font-extrabold mt-1">${session.turnout_pct}%</div><div class="text-xs text-slate-400 mt-1">${session.tokens_voted} / ${session.tokens_issued} tokens</div></div>
+            <div class="bg-white rounded-2xl border p-5"><div class="text-xs uppercase text-slate-500">Ballots Recorded</div><div class="text-3xl font-extrabold mt-1 text-blue-700">${session.ballots_recorded}</div></div>
+            <div class="bg-white rounded-2xl border p-5"><div class="text-xs uppercase text-slate-500">Positions</div><div class="text-3xl font-extrabold mt-1">${session.positions.length}</div></div>
+          </div>`;
+      } else if (ui.nav === 'voters') {
+        body = `
+          <div class="space-y-4">
+            <div class="bg-white rounded-xl border p-4 flex justify-between items-center">
+              <span class="font-bold text-sm">Generate Single-Use Voter Tokens (64-bit)</span>
+              <div class="flex gap-2"><input id="tok-cnt" type="number" min="1" max="50" value="5" class="w-20 px-3 py-1.5 rounded border text-sm" /><button id="gen-btn" class="px-4 py-1.5 rounded bg-blue-600 text-white text-sm font-semibold">Generate</button></div>
+            </div>
+            <div id="newly-gen" class="hidden bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-xs font-mono"></div>
+            <div class="bg-white rounded-xl border p-4 overflow-x-auto">
+              <table class="w-full text-xs sm:text-sm text-left">
+                <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Voter ID</th><th>Token Prefix</th><th>Time Voted</th><th>Status</th><th>Before Deadline</th></tr></thead>
+                <tbody>${ui.tokens.map(t => `<tr class="border-t"><td class="py-2 font-mono font-bold">${esc(t.voter_id || t.id)}</td><td class="font-mono">${esc(t.token_prefix)}...</td><td>${t.voted_at ? esc(new Date(t.voted_at).toLocaleString()) : '—'}</td><td>${esc(t.status)}</td><td>${t.status === 'voted' ? (t.completed_before_deadline ? 'Before Time Limit' : 'After Expired') : 'Pending'}</td></tr>`).join('')}</tbody>
+              </table>
+            </div>
+          </div>`;
+      } else if (ui.nav === 'results') {
+        body = `
+          <div class="space-y-4">
+            ${(ui.results?.positions || []).map(p => `
+              <section class="bg-white rounded-xl border overflow-hidden">
+                <div class="px-5 py-3 bg-slate-900 text-white font-bold flex justify-between"><span>${esc(p.position_title)}</span><span class="text-xs">${p.total_ballots} ballots</span></div>
+                <div class="p-4 overflow-x-auto">
+                  <table class="w-full text-sm text-left">
+                    <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Rank</th><th>Candidate</th><th class="text-right">1st Choice</th><th class="text-right">MSS</th><th class="text-right">CS</th><th class="text-right">PSS</th><th class="text-right">WCS</th><th class="text-right">WRI</th><th class="text-right">BOTO</th></tr></thead>
+                    <tbody>${p.candidates.map(c => `<tr class="border-t"><td class="py-2 font-bold">#${c.rank}</td><td>${esc(c.name)}</td><td class="text-right">${c.first_choice_votes} (${c.vote_pct}%)</td><td class="text-right font-mono text-xs">${c.mss}</td><td class="text-right font-mono text-xs">${c.cs}</td><td class="text-right font-mono text-xs">${c.pss}</td><td class="text-right font-mono text-xs">${c.wcs}</td><td class="text-right font-mono text-xs">${c.wri}</td><td class="text-right font-mono font-bold text-blue-700">${c.boto_score}</td></tr>`).join('')}</tbody>
+                  </table>
+                </div>
+              </section>`).join('')}
+          </div>`;
+      } else if (ui.nav === 'ballot') {
+        body = `
+          <div class="space-y-4">
+            <div class="bg-blue-50 border border-blue-200 rounded-xl p-4 flex justify-between items-center">
+              <div><div class="text-xs font-bold uppercase text-blue-700">Selected Session</div><div class="font-bold">${esc(session.title)}</div></div>
+              <button id="new-sess-btn" class="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold">New Election</button>
+            </div>
+            ${session.positions.map(p => `
+              <div class="bg-white rounded-xl border p-4 space-y-2">
+                <div class="font-bold text-sm">${esc(p.title)}</div>
+                ${p.candidates.map(c => `<div class="flex justify-between items-center text-sm py-1.5 border-t"><span>${esc(c.name)} <span class="text-xs text-slate-500">(${esc(c.party_or_slate)})</span></span><button data-cid="${c.id}" class="del-cand text-xs text-rose-600">Remove</button></div>`).join('')}
+              </div>`).join('')}
+          </div>`;
+      } else {
+        body = `
+          <div class="space-y-4">
+            <div class="bg-white rounded-xl border p-4 flex justify-between items-center">
+              <span class="font-bold text-sm">Session Controls</span>
+              <div class="flex gap-2">
+                <button id="close-sess-btn" class="px-3 py-1.5 rounded bg-amber-600 text-white text-xs font-semibold">Close Election Now</button>
+                <button id="del-sess-btn" class="px-3 py-1.5 rounded bg-rose-600 text-white text-xs font-semibold">Delete Election</button>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl border p-4 overflow-x-auto">
+              <div class="font-bold text-sm mb-2">Audit Trail</div>
+              <table class="w-full text-xs text-left"><thead><tr class="border-b text-slate-500"><th class="py-1.5">Time</th><th>Role</th><th>Action</th></tr></thead><tbody>${ui.auditLogs.map(l => `<tr class="border-t"><td class="py-1.5">${esc(l.created_at)}</td><td>${esc(l.actor_role)}</td><td class="font-mono text-blue-700">${esc(l.action)}</td></tr>`).join('')}</tbody></table>
+            </div>
+          </div>`;
+      }
+
+      root.innerHTML = `
+        <div class="flex-1 flex min-h-screen">
+          <aside class="w-56 bg-slate-900 text-slate-300 flex flex-col">
+            <div class="h-14 bg-blue-600 text-white px-4 flex items-center font-bold">BOTO Admin</div>
+            <nav class="py-3 flex-1 space-y-0.5">
+              ${navItems.map(([id, lbl]) => `<button data-nav="${id}" class="nav-btn w-full text-left px-4 py-2.5 text-sm ${ui.nav === id ? 'bg-slate-800 text-white border-l-4 border-blue-500' : 'hover:bg-slate-800/60'}">${lbl}</button>`).join('')}
+            </nav>
+            <button id="logout-btn" class="p-4 text-xs text-left border-t border-slate-800 hover:text-white">Sign Out</button>
+          </aside>
+          <div class="flex-1 flex flex-col">
+            <header class="h-14 bg-white border-b px-6 flex items-center justify-between">
+              <select id="sess-sel" class="font-bold text-sm bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
+                ${ui.sessions.map(s => `<option value="${s.id}" ${s.id === ui.selectedId ? 'selected' : ''}>${esc(s.title)} (${esc(s.status)})</option>`).join('')}
+              </select>
+            </header>
+            <main class="p-6 flex-1">${body}</main>
+          </div>
+        </div>`;
+
+      document.querySelectorAll('.nav-btn').forEach(b => b.onclick = () => { ui.nav = b.dataset.nav; render(); });
+      document.getElementById('logout-btn').onclick = () => { ui.token = ''; sessionStorage.removeItem(TOKEN_STORAGE); render(); };
+      document.getElementById('sess-sel').onchange = async (e) => { ui.selectedId = e.target.value; await loadDashboardData(); };
+      const genBtn = document.getElementById('gen-btn');
+      if (genBtn) genBtn.onclick = async () => {
+        try {
+          const cnt = +document.getElementById('tok-cnt').value || 5;
+          const d = await api('/api/admin/tokens', { method: 'POST', body: JSON.stringify({ session_id: ui.selectedId, count: cnt }) });
+          await loadDashboardData();
+          const box = document.getElementById('newly-gen');
+          if (box) { box.classList.remove('hidden'); box.textContent = 'New Tokens: ' + d.generated_tokens.map(x => x.token_key).join(', '); }
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+      const closeBtn = document.getElementById('close-sess-btn');
+      if (closeBtn) closeBtn.onclick = async () => { await api(`/api/admin/sessions/${ui.selectedId}/close`, { method: 'POST' }); await loadDashboardData(); };
+      const delBtn = document.getElementById('del-sess-btn');
+      if (delBtn) delBtn.onclick = async () => { await api(`/api/admin/sessions/${ui.selectedId}`, { method: 'DELETE' }); ui.selectedId = ''; await loadDashboardData(); };
+      document.querySelectorAll('.del-cand').forEach(b => b.onclick = async () => { await api(`/api/admin/candidates/${b.dataset.cid}`, { method: 'DELETE' }); await loadDashboardData(); });
+    }
+    if (ui.token) loadDashboardData().catch(() => render()); else render();
+  </script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: boto-voting-app
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: BOTO_SECRET_KEY
+        generateValue: true
+      - key: BOTO_ADMIN_KEY
+        sync: false
+      - key: BOTO_DB_PATH
+        value: /var/data/boto_voting.db
+    disk:
+      name: boto-data
+      mountPath: /var/data
+      sizeGB: 1

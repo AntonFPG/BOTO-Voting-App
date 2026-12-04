@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BOTO — Voter Portal</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col font-sans">
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-extrabold text-lg">B</div>
+        <div>
+          <div class="font-bold text-slate-900 leading-tight">BOTO</div>
+          <div class="text-[11px] text-slate-500 hidden sm:block">Electronic Voting Portal</div>
+        </div>
+      </div>
+      <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">
+        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Secure Voter Portal
+      </span>
+    </div>
+  </header>
+
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4"></div>
+  <main id="app-root" class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8"></main>
+
+  <script>
+    const DEVICE_LOCK_KEY = 'boto_voter_device_lock_id';
+    function getDeviceLockId() {
+      try {
+        let id = localStorage.getItem(DEVICE_LOCK_KEY);
+        if (!id) {
+          id = 'DEV-' + crypto.randomUUID();
+          localStorage.setItem(DEVICE_LOCK_KEY, id);
+        }
+        return id;
+      } catch {
+        if (!window.__memDevId) window.__memDevId = 'DEV-' + Math.random().toString(36).slice(2);
+        return window.__memDevId;
+      }
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = String(s ?? '');
+      return d.innerHTML;
+    }
+
+    function showToast(msg, type = 'info') {
+      const c = document.getElementById('toast-container');
+      const cls = { info: 'bg-slate-900', success: 'bg-emerald-600', error: 'bg-rose-600', warning: 'bg-amber-600' }[type] || 'bg-slate-900';
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg text-sm font-medium text-white ${cls}`;
+      el.textContent = msg;
+      c.appendChild(el);
+      setTimeout(() => el.remove(), 4000);
+    }
+
+    let ui = { view: 'entry', tokenKey: '', session: null, positions: [], rankings: {}, results: null, receiptHash: null };
+
+    async function apiLogin(tokenKey) {
+      const res = await fetch('/api/voter/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token_key: tokenKey, device_lock_id: getDeviceLockId() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Token verification failed');
+      ui.tokenKey = tokenKey.trim().toUpperCase();
+      ui.session = data.session;
+      if (data.outcome === 'completed_results') {
+        ui.results = data.results;
+        ui.view = 'results';
+      } else if (data.outcome === 'already_voted_pending') {
+        ui.receiptHash = null;
+        ui.view = 'pending';
+      } else {
+        ui.positions = data.positions || [];
+        ui.rankings = {};
+        ui.positions.forEach(p => { ui.rankings[p.id] = p.candidates.map(c => c.id); });
+        ui.view = 'ballot';
+      }
+      render();
+    }
+
+    async function apiSubmit() {
+      const res = await fetch('/api/voter/submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token_key: ui.tokenKey, device_lock_id: getDeviceLockId(), rankings: ui.rankings }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Ballot submission failed');
+      ui.receiptHash = data.receipt_hash;
+      ui.view = 'pending';
+      showToast('Vote recorded securely!', 'success');
+      render();
+    }
+
+    function render() {
+      const root = document.getElementById('app-root');
+      if (ui.view === 'entry') {
+        root.innerHTML = `
+          <div class="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-10">
+            <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900">Voter Login</h1>
+            <p class="text-sm text-slate-600 mt-2">Enter the unique single-use voter token key issued for your election session.</p>
+            <form id="login-form" class="mt-6 space-y-4">
+              <div>
+                <label class="block text-xs font-semibold uppercase text-slate-500 mb-1.5">Voter Token Key</label>
+                <input id="tok-inp" type="text" required autocomplete="off" placeholder="BOTO-KSTHS-..." class="w-full px-4 py-3.5 rounded-xl border border-slate-300 font-mono uppercase tracking-wider focus:ring-2 focus:ring-blue-600 focus:outline-none" />
+              </div>
+              <button type="submit" class="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold">Enter Voting Session</button>
+            </form>
+          </div>`;
+        document.getElementById('login-form').onsubmit = async (e) => {
+          e.preventDefault();
+          try { await apiLogin(document.getElementById('tok-inp').value); } catch (err) { showToast(err.message, 'error'); }
+        };
+      } else if (ui.view === 'ballot') {
+        root.innerHTML = `
+          <div class="max-w-3xl mx-auto space-y-5">
+            <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+              <div class="text-xs font-semibold text-blue-700">${esc(ui.session.locality)}</div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1">${esc(ui.session.title)}</h1>
+              <p class="text-sm text-slate-500">${esc(ui.session.organization)} &bull; Closes ${esc(new Date(ui.session.end_time).toLocaleString())}</p>
+            </div>
+            ${ui.positions.map(pos => {
+              const ord = ui.rankings[pos.id] || [];
+              return `
+                <section class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-2.5">
+                  <div class="flex justify-between items-center"><h2 class="font-bold text-slate-900">${esc(pos.title)}</h2><span class="text-xs text-slate-500">Rank #1 (Highest) to #${ord.length}</span></div>
+                  ${ord.map((cid, idx) => {
+                    const c = pos.candidates.find(x => x.id === cid);
+                    return `
+                      <div class="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200">
+                        <div class="flex items-center gap-3">
+                          <span class="w-8 h-8 rounded-lg ${idx === 0 ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700'} font-bold text-sm flex items-center justify-center">#${idx + 1}</span>
+                          <div><div class="font-semibold text-slate-900">${esc(c.name)}</div><div class="text-xs text-slate-500">${esc(c.party_or_slate)}</div></div>
+                        </div>
+                        <div class="flex gap-1">
+                          <button type="button" data-p="${pos.id}" data-i="${idx}" data-d="-1" class="mv-btn px-2.5 py-1 rounded border text-xs" ${idx === 0 ? 'disabled' : ''}>Up</button>
+                          <button type="button" data-p="${pos.id}" data-i="${idx}" data-d="1" class="mv-btn px-2.5 py-1 rounded border text-xs" ${idx === ord.length - 1 ? 'disabled' : ''}>Down</button>
+                        </div>
+                      </div>`;
+                  }).join('')}
+                </section>`;
+            }).join('')}
+            <div class="flex justify-between bg-white rounded-2xl border border-slate-200 p-4">
+              <button type="button" id="back-btn" class="px-4 py-2 rounded-xl border text-sm font-medium">Cancel</button>
+              <button type="button" id="sub-btn" class="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm">Cast Ranked Ballot</button>
+            </div>
+          </div>`;
+        document.querySelectorAll('.mv-btn').forEach(b => b.onclick = () => {
+          const arr = ui.rankings[b.dataset.p], i = +b.dataset.i, t = i + (+b.dataset.d);
+          if (t >= 0 && t < arr.length) { [arr[i], arr[t]] = [arr[t], arr[i]]; render(); }
+        });
+        document.getElementById('back-btn').onclick = () => { ui.view = 'entry'; render(); };
+        document.getElementById('sub-btn').onclick = async () => { try { await apiSubmit(); } catch (err) { showToast(err.message, 'error'); } };
+      } else if (ui.view === 'pending') {
+        root.innerHTML = `
+          <div class="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-center">
+            <h1 class="text-2xl font-extrabold text-slate-900">Your Vote Has Been Recorded</h1>
+            <p class="text-sm text-slate-600 mt-2">Final results and rankings are pending until the session concludes (${esc(new Date(ui.session.end_time).toLocaleString())}).</p>
+            ${ui.receiptHash ? `<div class="mt-4 p-3 rounded-xl bg-slate-50 border font-mono text-sm font-bold inline-block">${esc(ui.receiptHash)}</div>` : ''}
+            <div class="mt-6"><button type="button" id="done-btn" class="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold">Return to Login</button></div>
+          </div>`;
+        document.getElementById('done-btn').onclick = () => { ui.view = 'entry'; render(); };
+      } else {
+        root.innerHTML = `
+          <div class="space-y-5">
+            <div class="bg-white rounded-2xl border border-slate-200 p-6 flex justify-between items-center">
+              <div>
+                <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">Session Completed &bull; Server-Certified BOTO Results</span>
+                <h1 class="text-2xl font-extrabold text-slate-900 mt-2">${esc(ui.session.title)}</h1>
+              </div>
+              <button type="button" id="res-back" class="px-4 py-2 rounded-xl border text-sm font-medium">Back</button>
+            </div>
+            ${(ui.results?.positions || []).map(p => `
+              <section class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div class="px-5 py-3 bg-slate-900 text-white font-bold flex justify-between"><span>${esc(p.position_title)}</span><span class="text-xs">${p.total_ballots} ballots</span></div>
+                <div class="p-4 overflow-x-auto">
+                  <table class="w-full text-sm text-left">
+                    <thead><tr class="text-xs uppercase text-slate-500 border-b"><th class="py-2">Rank</th><th>Candidate</th><th class="text-right">Votes</th><th class="text-right">MSS</th><th class="text-right">CS</th><th class="text-right">PSS</th><th class="text-right">WCS</th><th class="text-right">WRI</th><th class="text-right">BOTO</th></tr></thead>
+                    <tbody>${p.candidates.map(c => `<tr class="border-t"><td class="py-2 font-bold">#${c.rank}</td><td>${esc(c.name)}</td><td class="text-right">${c.first_choice_votes} (${c.vote_pct}%)</td><td class="text-right font-mono text-xs">${c.mss}</td><td class="text-right font-mono text-xs">${c.cs}</td><td class="text-right font-mono text-xs">${c.pss}</td><td class="text-right font-mono text-xs">${c.wcs}</td><td class="text-right font-mono text-xs">${c.wri}</td><td class="text-right font-mono font-bold text-blue-700">${c.boto_score}</td></tr>`).join('')}</tbody>
+                  </table>
+                </div>
+              </section>`).join('')}
+          </div>`;
+        document.getElementById('res-back').onclick = () => { ui.view = 'entry'; render(); };
+      }
+    }
+    render();
+  </script>
+</body>
+</html>
