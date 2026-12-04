@@ -1,0 +1,4 @@
+{
+  "name": "BOTO — Multi-Tenant Electronic Voting System",
+  "description": "Multi-tenant electronic voting platform implementing the BOTO ranked-choice evaluation framework with Voter Portal and Admin Control Center."
+}
